@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pandas as pd
+from name_resolver import NameResolver, normalize_name
 
 ROOT = Path(__file__).parent
 INPUTS = ['ASIN', 'Sub-category', 'Category']
@@ -20,7 +21,8 @@ CALCULATIONS = [
     'TOTAL COMMISSION AUD', 'Duties %', 'Duties Charges', 'GST AUD on Selling Price',
     'IMPORT COST LOGISTICS', 'TOTAL COST', 'P & L (AUD)', 'SELLING RANK', 'Amazon AUS', 'Sold by',
 ]
-COLUMNS = INPUTS + CALCULATIONS + ['Status', 'Errors', 'Notes']
+COLUMNS = INPUTS + CALCULATIONS + ['Matched category', 'Matched sub-category', 'Category match',
+                                   'Sub-category match', 'Status', 'Errors', 'Notes']
 ASIN_PATTERN = re.compile(r'^[A-Z0-9]{10}$')
 LEGACY_SHEET = 'MATCH ASIN (DEMAND & PRIORITY)'
 
@@ -74,10 +76,28 @@ def require(frame, columns, label):
         raise InputError(f'{label}: missing columns: {", ".join(missing)}')
 
 
-def normalize_research(frame):
-    frame = frame.rename(columns={'Product type': 'Sub-category', 'Updated Category': 'Category',
-                                  'SUB CATEGORY': 'Sub-category', 'Sub Category': 'Sub-category'})
-    require(frame, INPUTS, 'Research list')
+def detect_research_columns(frame):
+    aliases = {
+        'ASIN': {'asin', 'asins', 'amazonasin'},
+        'Sub-category': {'subcategory', 'subcategories', 'producttype', 'amazonproducttype'},
+        'Category': {'category', 'categories', 'updatedcategory', 'agmcategory'},
+    }
+    detected = {}
+    for field, names in aliases.items():
+        candidates = [c for c in frame.columns if normalize_name(c).replace(' ', '') in names]
+        detected[field] = candidates[0] if len(candidates) == 1 else None
+    return detected
+
+
+def normalize_research(frame, research_columns=None):
+    columns = research_columns if research_columns is not None else detect_research_columns(frame)
+    missing = [c for c in INPUTS if not columns.get(c) or columns[c] not in frame.columns]
+    if missing:
+        raise InputError(f'Research list: missing or ambiguous columns: {", ".join(missing)}. Choose the source fields under Research columns.')
+    if len(set(columns[c] for c in INPUTS)) != 3:
+        raise InputError('Research columns must use three different source columns.')
+    frame = frame[[columns[c] for c in INPUTS]].copy()
+    frame.columns = INPUTS
     # The original sheet has a second descriptive header row.
     frame = frame[frame['ASIN'].map(key) != 'asin'].copy()
     mask = frame[INPUTS].apply(lambda c: c.map(key)).ne('').any(axis=1)
@@ -127,18 +147,20 @@ def load_rules():
     return referral, duty
 
 
-def calculate(research, us, au, fees, details, settings=Settings(), rules=None, *, require_sales_rank=True):
+def calculate(research, us, au, fees, details, settings=Settings(), rules=None, *, require_sales_rank=True,
+              name_mappings=None, research_columns=None):
     for value in (settings.usd_to_aud, settings.logistics_aud_per_kg):
         if not math.isfinite(value) or value <= 0:
             raise InputError('Exchange rate and logistics rate must be positive finite numbers.')
     if not all(math.isfinite(v) for v in (settings.fba_adjustment, settings.fbm_adjustment, settings.amazon_adjustment)):
         raise InputError('Fulfilment adjustments must be finite numbers.')
-    research = normalize_research(research)
+    research = normalize_research(research, research_columns)
     require(us, ['asin', 'BuyBoxPrices', 'country', 'currency_code'], 'US prices')
     require(au, ['asin', 'BuyBoxPrices', 'seller_id', 'fulfilled_by_amazon', 'buybox_winner', 'country', 'currency_code'], 'AU prices')
     require(fees, ['asin', 'FBAfees', 'VariableClosingFee', 'currency', 'marketplace'], 'AU fees')
     require(details, ['ASIN', 'Package Weight (g)', 'Sales Rank'], 'Weight and rank')
     referral, duty = rules or load_rules()
+    resolver = NameResolver(referral, duty, name_mappings)
     winner_au = au[au['buybox_winner'].map(key) == 'true']
     sources = {}
     for label, frame in [('US', us), ('AU Buy Box', winner_au), ('AU fees', fees),
@@ -148,7 +170,7 @@ def calculate(research, us, au, fees, details, settings=Settings(), rules=None, 
     result = []
     for _, item in research.iterrows():
         a = item['ASIN']
-        errors, notes, matched = [], [], {}
+        errors, notes, matched, mapping_errors = [], [], {}, []
         if not ASIN_PATTERN.fullmatch(a):
             errors.append('ASIN must contain 10 letters/digits')
         if research_counts[a] > 1:
@@ -195,7 +217,9 @@ def calculate(research, us, au, fees, details, settings=Settings(), rules=None, 
         if math.isfinite(applied) and applied <= 0:
             errors.append('Adjusted selling price must be positive')
             applied = math.nan
-        mapping = referral['category_mappings'].get(key(item['Category']))
+        category_match = resolver.resolve('category', item['Category'])
+        subcategory_match = resolver.resolve('subcategory', item['Sub-category'])
+        mapping = referral['category_mappings'].get(category_match.target)
         criteria, fee = '', math.nan
         if mapping:
             rule = referral['fee_rules'][mapping['amazon_category']]
@@ -204,13 +228,13 @@ def calculate(research, us, au, fees, details, settings=Settings(), rules=None, 
             if 'mapped' in key(mapping['mapping_status']):
                 notes.append(f'Category mapping: {mapping["amazon_category"]}; {mapping["mapping_status"]}')
         else:
-            errors.append(f'Unknown referral category: {item["Category"] or "blank"}')
-        duty_entry = duty['subcategories'].get(key(item['Sub-category']))
+            mapping_errors.append(f'Unknown referral category (needs mapping): {item["Category"] or "blank"}')
+        duty_entry = duty['subcategories'].get(subcategory_match.target)
         duty_pct = math.nan
         if key(item['Sub-category']) in ('', '#n/a', 'n/a', '0'):
-            errors.append('Sub-category is missing or invalid')
+            mapping_errors.append('Sub-category is missing or invalid')
         elif duty_entry is None:
-            errors.append(f'Unknown duty sub-category: {item["Sub-category"]}')
+            mapping_errors.append(f'Unknown duty sub-category (needs mapping): {item["Sub-category"]}')
         else:
             duty_pct = float(duty_entry['duty_percent'])
             if duty_entry.get('conflicting_rates'):
@@ -233,14 +257,20 @@ def calculate(research, us, au, fees, details, settings=Settings(), rules=None, 
                   logistics, total, profit, rank, f'https://www.amazon.com.au/dp/{a}' if ASIN_PATTERN.fullmatch(a) else '',
                   aus.get('seller_id', '')]
         record = dict(zip(INPUTS + CALCULATIONS, list(item[INPUTS]) + values))
-        record.update(Status='Error' if errors else 'Ready', Errors='; '.join(errors), Notes='; '.join(notes))
+        record.update({
+            'Matched category': resolver.label('category', category_match.target) if category_match.target else '',
+            'Matched sub-category': resolver.label('subcategory', subcategory_match.target) if subcategory_match.target else '',
+            'Category match': category_match.method, 'Sub-category match': subcategory_match.method,
+            'Status': 'Error' if errors else ('Needs mapping' if mapping_errors else 'Ready'),
+            'Errors': '; '.join(errors + mapping_errors), 'Notes': '; '.join(notes),
+        })
         result.append(record)
     return pd.DataFrame(result, columns=COLUMNS)
 
 
 def calculate_single(*, asin_value, category, subcategory, us_price, au_price,
                      fulfilment, package_weight_g, fba_fee, closing_fee,
-                     sales_rank='', brand='', settings=Settings(), rules=None):
+                     sales_rank='', brand='', settings=Settings(), rules=None, name_mappings=None):
     """Evaluate manual inputs through the same engine as uploaded reports."""
     methods = {'amazon': 'Amazon', 'fba': 'FBA', 'fbm': 'FBM'}
     method = methods.get(key(fulfilment))
@@ -261,7 +291,8 @@ def calculate_single(*, asin_value, category, subcategory, us_price, au_price,
     details = pd.DataFrame([{'ASIN': a, 'Package Weight (g)': package_weight_g,
                              'Sales Rank': '' if sales_rank is None else str(sales_rank).strip(),
                              'Brand': brand or ''}])
-    result = calculate(research, us, au, fees, details, settings, rules, require_sales_rank=False)
+    result = calculate(research, us, au, fees, details, settings, rules, require_sales_rank=False,
+                       name_mappings=name_mappings)
     result['Sold by'] = 'ANEGB3WVEVKZB' if method == 'Amazon' else ''
     result['Notes'] = result['Notes'].map(lambda n: 'Manual entry; no live Amazon lookup' + ('; ' + n if n else ''))
     valid = result['Status'].eq('Ready')

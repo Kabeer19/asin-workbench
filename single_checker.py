@@ -7,21 +7,25 @@ import pandas as pd
 import streamlit as st
 
 from engine import InputError, calculate_single, csv_bytes, excel_bytes
+from name_resolver import NameResolver
 
 
-def render_single_checker(settings, referral, duty):
+def render_single_checker(settings, referral, duty, name_mappings=None):
     st.subheader('Check one ASIN')
     st.write('Enter the prices, package weight and fees below. The app applies your saved referral, duty and fulfilment rules—no file uploads needed.')
     st.caption('Manual entry only. Prices and fees are not fetched from Amazon. The sidebar exchange rate, logistics rate and adjustments apply here too.')
-    category_keys = sorted(referral['category_mappings'])
-    subcategory_keys = sorted(k for k in duty['subcategories'] if k not in ('', '#n/a', 'n/a', '0', 'none', 'null'))
+    resolver = NameResolver(referral, duty, name_mappings)
+    category_keys = list(dict.fromkeys(resolver.options('category') + list(resolver.mappings['category'])))
+    subcategory_keys = list(dict.fromkeys(resolver.options('subcategory') + list(resolver.mappings['subcategory'])))
     with st.form('single_asin_form'):
         a, b, c = st.columns(3)
         a.text_input('ASIN', key='single_asin', placeholder='e.g. B0FJL4YW73', max_chars=30)
         b.selectbox('Category', category_keys, index=None, key='single_category',
-                    placeholder='Search category…', format_func=lambda k: k.upper() if k in ('pc', 'biss') else k.title())
+                    placeholder='Choose or type your category…', accept_new_options=True,
+                    format_func=lambda k: resolver.label('category', k) if k in referral['category_mappings'] else k)
         c.selectbox('Sub-category / Product type', subcategory_keys, index=None, key='single_subcategory',
-                    placeholder='Search product type…', format_func=lambda k: duty['subcategories'][k]['label'])
+                    placeholder='Choose or type your product type…', accept_new_options=True,
+                    format_func=lambda k: duty['subcategories'].get(k, {}).get('label', k))
         a, b, c = st.columns(3)
         a.number_input('US Buy Box price (USD)', min_value=0.0, value=None, step=0.01,
                        format='%.2f', key='single_us_price', placeholder='Enter purchase price')
@@ -54,13 +58,15 @@ def render_single_checker(settings, referral, duty):
         st.info('Fill the required fields and click Calculate profitability. Sales rank and brand are optional.')
         return
     try:
-        result = calculate_single(**payload, settings=settings, rules=(referral, duty))
+        result = calculate_single(**payload, settings=settings, rules=(referral, duty), name_mappings=name_mappings)
     except InputError as exc:
         st.error(str(exc))
         return
     r = result.iloc[0]
-    if r['Status'] == 'Error':
-        st.error('Please correct the following inputs:')
+    if r['Status'] != 'Ready':
+        if not r['Matched category'] or not r['Matched sub-category']:
+            st.warning('Some names need mapping. Open the Name mappings tab, choose their lookup entries, then return here. Your submitted inputs are retained.')
+        st.error('Resolve these items before using the profitability result:')
         for error in r['Errors'].split('; '):
             st.write(f'• {error}')
         return
@@ -80,6 +86,7 @@ def render_single_checker(settings, referral, duty):
     else:
         st.info('This calculation breaks even.')
     st.write(f'**Referral fee criteria:** {r["REFERRAL FEE % CRITERIA"]}')
+    st.caption(f'Category used: {r["Matched category"]} ({r["Category match"]}). Sub-category used: {r["Matched sub-category"]} ({r["Sub-category match"]}). Your original names are retained in the download.')
     st.write(f'**Duty:** {r["Duties %"]:g}% · **ROI on total cost:** {r["ROI % (on total cost)"]:.2f}%')
     breakdown = [
         ('US purchase converted to AUD', r['PURCHASE IN AUD']),

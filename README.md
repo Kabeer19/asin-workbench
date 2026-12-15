@@ -12,9 +12,21 @@ Streamlit application for evaluating US-sourced products for sale on Amazon Aust
 6. In Advanced settings choose Python 3.12, the tested Python version. No secrets are needed.
 7. Deploy and wait for the application page to load. Keep access private for personal/business use unless you choose to share it.
 
-The required files are `app.py`, `engine.py`, `single_checker.py`, `requirements.txt`, `.streamlit/config.toml`, plus `referral_fees.json`, `duty_rates.json`, and `research_template.xlsx`. The test files are included for verification.
+The required files are `app.py`, `engine.py`, `single_checker.py`, `name_resolver.py`, `mappings_ui.py`, `requirements.txt`, `.streamlit/config.toml`, plus `referral_fees.json`, `duty_rates.json`, and `research_template.xlsx`. The test files are included for verification.
 
 ## Use the app
+
+### Category names, sub-categories and column headers
+
+Both workflows share the same resolver. It recognises case, Unicode spacing, underscores, punctuation, hyphens, camel case, `&` versus `and`, and unambiguous singular/plural differences. Category names also match the Amazon AU category labels already recorded in the referral lookup. Known aliases include Health, Household & Personal Care and Kitchen & Dining.
+
+Unknown and ambiguous names are never assigned a rate by similarity. Open **Name mappings** to inspect unresolved names, see suggestions and their existing rates, and choose the intended entry. **Apply mapping** updates both the bulk calculation and the last submitted single-ASIN calculation. Original names remain in the output, alongside Matched category, Matched sub-category, Category match and Sub-category match. Unresolved rows show Needs mapping and cannot be selected for final export.
+
+You can review name mappings after uploading just the research list. Uppercase headers such as CATEGORY and SUB-CATEGORY, or product_type and updated_category, are recognised. Use **Research columns** to select fields when your researcher uses other headings. Duplicate/ambiguous headings require an explicit choice; columns are never chosen by position.
+
+Single-ASIN category and sub-category controls accept names you type as well as saved entries. Choose the new option after typing your label, then submit. If it needs mapping, use Name mappings and return to the checker; submitted prices and fees are retained.
+
+Your confirmed mappings are isolated to the current browser session. Use **Download my mappings JSON** to save them for later; import that JSON on another device or after a server/browser restart. Import merges by default; replacing the session's mappings is optional. Invalid imports are rejected in full, with existing mappings retained. Mappings do not change referral or duty rates, do not overwrite canonical lookup entries, and do not change the original first-match duty policy. Removing a mapping recalculates affected results.
 
 ### Single ASIN checker (no uploads)
 
@@ -42,7 +54,7 @@ The referral rules were extracted from your supplied workbook, with a stated ref
 
 ```sh
 python -m pip install -r requirements.txt
-python -m unittest -v test_engine test_single_ui
+python -m unittest -v test_engine test_name_resolver test_single_ui test_mapping_ui
 python -m streamlit run app.py
 ```
 

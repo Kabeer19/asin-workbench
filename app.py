@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 from dataclasses import asdict
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -9,8 +10,11 @@ import pandas as pd
 import streamlit as st
 
 from engine import (ROOT, INPUTS, CALCULATIONS, Settings, InputError, calculate,
-                    read_table, csv_bytes, excel_bytes, compare_prices, load_rules)
+                    read_table, csv_bytes, excel_bytes, compare_prices, load_rules,
+                    normalize_research, detect_research_columns)
 from single_checker import render_single_checker
+from name_resolver import research_name_records
+from mappings_ui import current_mappings, render_name_mappings
 
 st.set_page_config(page_title='ASIN Workbench', page_icon='📦', layout='wide')
 st.markdown('''<style>
@@ -26,10 +30,17 @@ h1 {letter-spacing:-1.3px;}
 
 
 @st.cache_data(show_spinner=False, max_entries=10)
-def run_pipeline(files, settings_dict, referral_text, duty_text):
-    frames = [read_table(content, name, research=(i == 0)) for i, (name, content) in enumerate(files)]
+def read_research(content, name):
+    return read_table(content, name, research=True)
+
+
+@st.cache_data(show_spinner=False, max_entries=10)
+def run_pipeline(files, settings_dict, referral_text, duty_text, mappings_text, columns_text):
+    frames = [read_research(content, name) if i == 0 else read_table(content, name)
+              for i, (name, content) in enumerate(files)]
     return calculate(*frames, Settings(**settings_dict),
-                     rules=(json.loads(referral_text), json.loads(duty_text)))
+                     rules=(json.loads(referral_text), json.loads(duty_text)),
+                     name_mappings=json.loads(mappings_text), research_columns=json.loads(columns_text))
 
 
 @st.cache_data(show_spinner=False, max_entries=12)
@@ -47,6 +58,7 @@ def download_pair(frame, prefix, metadata):
 
 
 referral, duty = load_rules()
+name_mappings = current_mappings()
 with st.sidebar:
     st.markdown('### ASIN Workbench')
     st.caption('USA sourcing · Australia selling')
@@ -62,6 +74,7 @@ with st.sidebar:
     st.markdown('**Saved fee lookups**')
     st.caption(f'{len(referral["category_mappings"])} category mappings · {len(duty["subcategories"]):,} duty sub-categories')
     st.caption('Duty uses the first matching sub-category in Sheet1. Referral rules come from your supplied workbook.')
+    st.caption(f'{len(name_mappings["category"]) + len(name_mappings["subcategory"])} confirmed name mappings in this session. Manage or export them in Name mappings.')
     st.caption('Reports are processed on the server hosting this app. Uploads and selections belong to your current browser session. No Amazon API calls are made.')
 
 settings = Settings(fx, logistics, fba_adj, fbm_adj, amazon_adj)
@@ -69,11 +82,11 @@ st.markdown('<div class="eyebrow">RESEARCH TO REVIEW</div>', unsafe_allow_html=T
 st.title('Find your next ASIN.')
 st.markdown('<div class="intro">Review a research list with your reports, or check one ASIN manually. Refresh prices, calculate costs, and review your Australia selling opportunities in one place.</div>', unsafe_allow_html=True)
 
-uploads_tab, single_tab, template_tab, rules_tab = st.tabs(['Workspace', 'Single ASIN checker', 'Download template', 'Calculation rules'])
+uploads_tab, single_tab, mapping_tab, template_tab, rules_tab = st.tabs(['Workspace', 'Single ASIN checker', 'Name mappings', 'Download template', 'Calculation rules'])
 
 # Render this independent workflow before the bulk uploader's early stop.
 with single_tab:
-    render_single_checker(settings, referral, duty)
+    render_single_checker(settings, referral, duty, name_mappings)
 
 with template_tab:
     st.subheader('Start with three fields')
@@ -118,7 +131,7 @@ with rules_tab:
     c1.download_button('Download referral rules JSON', json.dumps(referral, indent=2), 'referral_fees.json', 'application/json')
     c2.download_button('Download duty lookup JSON', json.dumps(duty, indent=2), 'duty_rates.json', 'application/json')
 
-with uploads_tab:
+def render_bulk():
     st.subheader('1. Add your files')
     st.caption('Five inputs per run. Replacing a file or changing a setting refreshes the results automatically. CSV and XLSX are supported.')
     specs = [
@@ -137,16 +150,40 @@ with uploads_tab:
                 files.append(st.file_uploader(title, type=['csv','xlsx'], key=k, label_visibility='collapsed'))
     received=sum(f is not None for f in files)
     st.progress(received / 5, text=f'{received} of 5 inputs ready')
+    research_columns = None
+    st.session_state['bulk_name_inputs'] = []
+    if files[0] is not None:
+        try:
+            raw_research = read_research(files[0].getvalue(), files[0].name)
+            detected = detect_research_columns(raw_research)
+            fingerprint = hashlib.sha256(repr(list(raw_research.columns)).encode()).hexdigest()[:12]
+            with st.expander('Research columns', expanded=not all(detected.values())):
+                st.caption('Headers are recognised across case, spaces, hyphens and underscores. Choose the fields here if your file uses other names. Each field must use a different column.')
+                research_columns = {}
+                for column, field in zip(st.columns(3), INPUTS):
+                    options = list(raw_research.columns)
+                    guess = detected[field]
+                    research_columns[field] = column.selectbox(field + ' source column', options,
+                        index=options.index(guess) if guess in options else None,
+                        key=f'research_column_{field}_{fingerprint}', placeholder='Choose source column')
+            named_research = normalize_research(raw_research, research_columns)
+            st.session_state['bulk_name_inputs'] = research_name_records(named_research)
+        except InputError as exc:
+            st.error(str(exc))
+            return
     if received < 5:
         st.info('Download the research template, fill the first three columns, then add all five files above. Your original MATCH ASIN workbook is also supported.')
-        st.stop()
+        if files[0] is not None:
+            st.caption('You can already review unresolved names in the Name mappings tab while adding the other reports.')
+        return
     file_payload=tuple((f.name, f.getvalue()) for f in files)
     try:
         with st.spinner('Matching ASINs and recalculating…'):
-            results=run_pipeline(file_payload, asdict(settings), json.dumps(referral), json.dumps(duty))
+            results=run_pipeline(file_payload, asdict(settings), json.dumps(referral), json.dumps(duty),
+                                  json.dumps(name_mappings, sort_keys=True), json.dumps(research_columns))
     except InputError as exc:
         st.error(str(exc))
-        st.stop()
+        return
     metadata={**asdict(settings), **{title: f.name for (title,_,_),f in zip(specs,files)},
               'Generated (Asia/Kolkata)':datetime.now(ZoneInfo('Asia/Kolkata')).isoformat(timespec='seconds'),
               'Match policy':'First matching source row. AU buybox_winner=True first.',
@@ -159,14 +196,14 @@ with uploads_tab:
     a.metric('Research rows', f'{len(results):,}')
     b.metric('Ready to review', f'{ready.sum():,}')
     c.metric('Positive P&L', f'{positive.sum():,}')
-    d.metric('Rows with errors', f'{(~ready).sum():,}')
+    d.metric('Needs attention', f'{(~ready).sum():,}')
     if (~ready).any():
-        st.warning('Some ASINs have missing or invalid data. Open Errors to see the exact fields. These rows cannot be selected for the final export.')
+        st.warning('Some ASINs have missing data or unresolved names. Open Errors for details and Name mappings to resolve unknown names. These rows cannot be selected for the final export.')
     review, changes, errors_tab=st.tabs(['Results', 'Price changes', 'Errors'])
     with review:
         search_col,status_col,method_col=st.columns([2,1,1])
         query=search_col.text_input('Search ASIN, category or brand', placeholder='Search your research list…')
-        status=status_col.selectbox('View', ['All rows','Ready','Positive P&L','Zero / negative P&L','Errors'])
+        status=status_col.selectbox('View', ['All rows','Ready','Needs mapping','Positive P&L','Zero / negative P&L','Errors'])
         method=method_col.multiselect('Fulfilment', ['Amazon','FBA','FBM'])
         with st.expander('More filters'):
             fa,fb,fc=st.columns(3)
@@ -184,13 +221,15 @@ with uploads_tab:
         if status=='Ready': view=view[view.Status.eq('Ready')]
         elif status=='Positive P&L': view=view[view.Status.eq('Ready') & view['P & L (AUD)'].gt(0)]
         elif status=='Zero / negative P&L': view=view[view.Status.eq('Ready') & view['P & L (AUD)'].le(0)]
-        elif status=='Errors': view=view[view.Status.eq('Error')]
+        elif status=='Needs mapping': view=view[view.Status.eq('Needs mapping')]
+        elif status=='Errors': view=view[~view.Status.eq('Ready')]
         if method: view=view[view['Fulfilment Method'].isin(method)]
         if category: view=view[view['Category'].isin(category)]
         if use_min: view=view[view['P & L (AUD)'].ge(min_profit)]
         if use_rank: view=view[view['SELLING RANK'].le(max_rank)]
         full=st.checkbox('Show all calculation columns')
         primary=['ASIN','Sub-category','Category','Fulfilment Method','PURCHASE PRICE IN USD',
+                 'Matched category','Matched sub-category',
                  'OUR APPLIED SELLING PRICE IN AUD','TOTAL COST','P & L (AUD)','SELLING RANK','Status','Errors']
         shown=view if full else view[primary]
         column_config={c:st.column_config.NumberColumn(format='%.2f') for c in shown.select_dtypes('number').columns if c!='SELLING RANK'}
@@ -233,9 +272,16 @@ with uploads_tab:
         else:
             st.info('Download today’s results and upload that export here after your next report refresh.')
     with errors_tab:
-        invalid=results[~ready][['ASIN','Sub-category','Category','Errors','Notes']]
+        invalid=results[~ready][['ASIN','Sub-category','Category','Matched category','Matched sub-category','Errors','Notes']]
         if invalid.empty:
             st.success('Every research row has the required data.')
         else:
             st.dataframe(invalid,hide_index=True,width='stretch')
             st.download_button('Download error list',csv_bytes(invalid),'asin_errors.csv','text/csv')
+
+
+with uploads_tab:
+    render_bulk()
+
+with mapping_tab:
+    render_name_mappings(referral, duty)

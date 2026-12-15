@@ -21,7 +21,7 @@ class SingleUITests(unittest.TestCase):
         app = AppTest.from_file(str(Path(__file__).with_name('app.py')), default_timeout=30).run()
         self.assertFalse(app.exception)
         self.assertIn('Single ASIN checker', [tab.label for tab in app.tabs])
-        self.assertEqual(len(app.file_uploader), 5)
+        self.assertEqual(len(app.file_uploader), 6)  # five reports plus optional mapping import
         self.assertTrue(all(widget.value is None for widget in app.file_uploader))
         app.text_input(key='single_asin').set_value('B000000001')
         app.selectbox(key='single_category').set_value('kitchen')
