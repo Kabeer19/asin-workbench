@@ -311,7 +311,9 @@ def csv_bytes(frame):
 
 
 def excel_bytes(frame, metadata=None):
-    """User-triggered app export: static, already calculated values."""
+    """Export editable formulas with initial values for data-only readers."""
+    from dataclasses import asdict
+    from excel_formulas import add_formulas, with_formula_caches
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
     from openpyxl.utils import get_column_letter
@@ -351,9 +353,11 @@ def excel_bytes(frame, metadata=None):
             meta.append([safe_text(str(k)), safe_text(str(v))])
         meta.column_dimensions['A'].width = 32
         meta.column_dimensions['B'].width = 95
+    referral, _ = load_rules()
+    caches = add_formulas(book, frame, metadata, referral, asdict(Settings()))
     output = io.BytesIO()
     book.save(output)
-    return output.getvalue()
+    return with_formula_caches(output.getvalue(), caches)
 
 
 def compare_prices(current, previous):

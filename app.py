@@ -125,7 +125,7 @@ with rules_tab:
         ['Profit / loss', 'Adjusted selling price − total cost.'],
         ['Missing data', 'Show a row error. Never replace a missing input with zero or an older price.'],
     ], columns=['Field', 'Rule']).set_index('Field'))
-    st.caption('All monetary calculations use full precision; amounts are displayed with two decimals. Downloaded results are calculated snapshots. Refresh reports in the app to recalculate.')
+    st.caption('Excel downloads include formulas: edit the shaded price, weight, fee and duty inputs or the Assumptions tab to recalculate. CSV downloads contain values. Status and category mappings describe the app export; change category mappings in the app.')
     st.caption('Referral reference date in your workbook: 13 August 2026. Mapped category notes are retained. Rates have not been independently checked against the live Amazon website.')
     c1,c2 = st.columns(2)
     c1.download_button('Download referral rules JSON', json.dumps(referral, indent=2), 'referral_fees.json', 'application/json')

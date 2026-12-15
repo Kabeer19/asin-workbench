@@ -12,7 +12,7 @@ Streamlit application for evaluating US-sourced products for sale on Amazon Aust
 6. In Advanced settings choose Python 3.12, the tested Python version. No secrets are needed.
 7. Deploy and wait for the application page to load. Keep access private for personal/business use unless you choose to share it.
 
-The required files are `app.py`, `engine.py`, `single_checker.py`, `name_resolver.py`, `mappings_ui.py`, `requirements.txt`, `.streamlit/config.toml`, plus `referral_fees.json`, `duty_rates.json`, and `research_template.xlsx`. The test files are included for verification.
+The required files are `app.py`, `engine.py`, `excel_formulas.py`, `single_checker.py`, `name_resolver.py`, `mappings_ui.py`, `requirements.txt`, `.streamlit/config.toml`, plus `referral_fees.json`, `duty_rates.json`, and `research_template.xlsx`. The test files are included for verification.
 
 ## Use the app
 
@@ -45,6 +45,8 @@ Replacing reports recalculates by ASIN. US price uses the first direct match wit
 Referral and duty rules are bundled in JSON. Duty matches Product type/Sub-category and uses the first source-row rate. Fulfilment adjustments default to Amazon −1, FBA −1, FBM +3 AUD. Exchange rate defaults to 1.44 AUD/USD and logistics to AUD 10/kg. All may be adjusted in the sidebar.
 
 Filter results, select final ASINs, and download Excel/CSV. Upload a previous export under Price changes to compare US price, AU price and P&L by ASIN.
+
+Excel exports from both bulk and single-ASIN workflows contain working formulas. Edit the shaded US/AU price, weight, fulfilment, fee and duty inputs on ASIN Results or the shared exchange rate, logistics and fulfilment settings on Assumptions. Purchase cost, adjusted price, tiered referral fee, commission, duty charges, GST, logistics, total cost, profit, margin and ROI recalculate in Excel. Missing required numbers leave dependent results blank; explicit zero fees remain valid. Referral rules are included in the workbook, so no connection to the app is needed for recalculation. Category mappings, Status, Errors and Notes reflect the original app export; change ASIN/category/sub-category mappings in the app and export again. Price-comparison downloads contain formulas for their change columns. CSV downloads remain values. Initial formula results are cached so a fresh Excel export can still be uploaded for price comparison; save Excel after making changes to refresh those cached results.
 
 Reports are transmitted to and processed by the Streamlit host when you upload them. The application does not save uploads to disk, contact Amazon APIs, or use a database. Streamlit keeps uploads, current selections and cached calculations in server memory. Browser sessions are separate, so opening the app from another device does not automatically restore your other device's uploads or selections. Keep exports if you need to resume or compare results later. Server restarts clear in-memory data.
 

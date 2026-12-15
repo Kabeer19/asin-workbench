@@ -106,6 +106,7 @@ def render_single_checker(settings, referral, duty, name_mappings=None):
         st.caption(r['Notes'])
     metadata = {**asdict(settings), 'Input source': 'Manual single-ASIN entry',
                 'Generated (Asia/Kolkata)': datetime.now(ZoneInfo('Asia/Kolkata')).isoformat(timespec='seconds')}
+    st.caption('Excel includes working formulas. Edit shaded inputs or the Assumptions tab to recalculate. CSV contains values.')
     a, b = st.columns(2)
     a.download_button('Download single-ASIN Excel', excel_bytes(result, metadata), f'{r["ASIN"]}_profitability.xlsx',
                        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', key='single_download_excel', width='stretch')
